@@ -1,6 +1,7 @@
 import torch
 import torch.nn as nn
 
+from transformer.attention import SelfAttention
 
 # ─────────────────────────────────────────────────────────────────────────────
 # BLOCK 1 — FEED FORWARD NETWORK (FFN)
@@ -25,7 +26,7 @@ class FeedForward(nn.Module):
     Output : [B, T, d_model]   ← same shape, richer representation
     """
 
-    def __init__(self, d_model: int, d_ff: int = None):
+    def __init__(self, d_model: int, d_ff: int = None, dropout: float = 0.1):
         super().__init__()
 
         # Default expansion: 4× d_model, following the original paper
@@ -34,7 +35,9 @@ class FeedForward(nn.Module):
         self.net = nn.Sequential(
             nn.Linear(d_model, d_ff),   # expand
             nn.ReLU(),                  # non-linearity — introduces expressiveness
+            nn.Dropout(dropout),        # Extra: regularisation inside FFN
             nn.Linear(d_ff, d_model),   # project back down
+            nn.Dropout(dropout),        # Extra: regularisation on FFN output
         )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -76,14 +79,25 @@ class TransformerBlock(nn.Module):
         → output
     """
 
-    def __init__(self, d_model: int, d_ff: int = None):
+    def __init__(
+        self,
+        d_model: int,
+        n_heads: int = 1,
+        d_ff: int = None,
+        dropout: float = 0.1,
+    ):
         super().__init__()
 
         # Import here to avoid circular imports when files are separate
         from transformer.attention import SelfAttention
 
-        self.attention = SelfAttention(d_model)
-        self.ffn       = FeedForward(d_model, d_ff)
+        self.attention = SelfAttention(
+            d_model=d_model,
+            n_heads=n_heads,
+            dropout=dropout,
+            causal=True,
+        )
+        self.ffn       = FeedForward(d_model, d_ff, dropout=dropout)
 
         # One LayerNorm per sub-layer
         # normalized_shape=d_model means it normalises across the last dimension
@@ -117,7 +131,7 @@ if __name__ == "__main__":
     SEQ_LEN    = 10
 
     embed = Embeddings(vocab_size=VOCAB_SIZE, d_model=D_MODEL)
-    block = TransformerBlock(d_model=D_MODEL)
+    block = TransformerBlock(d_model=D_MODEL, n_heads=1, dropout=0.1)
 
     token_ids = torch.randint(0, VOCAB_SIZE, (BATCH, SEQ_LEN))
 

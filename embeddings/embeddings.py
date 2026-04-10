@@ -70,17 +70,29 @@ class SinusoidalPositionalEncoding(nn.Module):
 
 class Embeddings(nn.Module):
 
-    def __init__(self, vocab_size: int, d_model: int = 128, max_seq_len: int = 512):
+    def __init__(
+        self,
+        vocab_size: int,
+        d_model: int = 128,
+        max_seq_len: int = 512,
+        dropout: float = 0.1,
+    ):
         super().__init__()
         self.token_embed = TokenEmbedding(vocab_size, d_model)
         self.pos_encode  = SinusoidalPositionalEncoding(d_model, max_seq_len)
         self.scale       = math.sqrt(d_model)   # √d_model scaling factor
+
+        # Dropout on the final embedding representation
+        # Helps regularization during training
+        self.dropout     = nn.Dropout(dropout)
 
     def forward(self, token_ids: torch.Tensor) -> torch.Tensor:
         # Step 1: fetch token vectors, scale them down
         x = self.token_embed(token_ids) * self.scale
         # Step 2: add positional signal
         x = self.pos_encode(x)
+        # Step 3: apply dropout to embeddings before transformer blocks
+        x = self.dropout(x)
         # Output: [batch, seq_len, d_model] — ready for transformer
         return x
 
@@ -94,7 +106,8 @@ if __name__ == "__main__":
     BATCH      = 2
     SEQ_LEN    = 10
 
-    embed = Embeddings(vocab_size=VOCAB_SIZE, d_model=D_MODEL)
+    # Default dropout is enabled; for deterministic testing you can set dropout=0.0
+    embed = Embeddings(vocab_size=VOCAB_SIZE, d_model=D_MODEL, dropout=0.1)
 
     # Simulating tokenizer.encode() output
     dummy_ids = torch.randint(0, VOCAB_SIZE, (BATCH, SEQ_LEN))

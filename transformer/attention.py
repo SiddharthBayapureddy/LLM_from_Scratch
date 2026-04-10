@@ -20,9 +20,21 @@ class SelfAttention(nn.Module):
         output [B, T, d_model]
     """
 
-    def __init__(self, d_model: int):
+    def __init__(
+        self,
+        d_model: int,
+        n_heads: int = 1,
+        dropout: float = 0.1,
+        causal: bool = True,
+    ):
         super().__init__()
         self.d_model = d_model
+
+        # Extra: keep class modular so later you can increase heads
+        assert d_model % n_heads == 0, "d_model must be divisible by n_heads"
+        self.n_heads = n_heads
+        self.head_dim = d_model // n_heads
+        self.causal = causal
 
         # Three independent linear projections — no bias, following the paper
         # Each maps [d_model → d_model], i.e. d_k = d_model for single head
@@ -35,7 +47,11 @@ class SelfAttention(nn.Module):
         self.W_o = nn.Linear(d_model, d_model, bias=False)
 
         # Scaling factor: 1 / √d_k — computed once, reused every forward pass
-        self.scale = math.sqrt(d_model)
+        self.scale = math.sqrt(self.head_dim)
+
+        # Extra: dropout on attention weights + output projection
+        self.attn_dropout = nn.Dropout(dropout)
+        self.resid_dropout = nn.Dropout(dropout)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """
@@ -43,33 +59,57 @@ class SelfAttention(nn.Module):
         returns [B, T, d_model]
         """
 
+        # Extra: unpack shape once
+        B, T, C = x.shape
+
         # ── Step 1: Project input into Q, K, V ───────────────────────────────
         # Each is shape [B, T, d_model]
         Q = self.W_q(x)
         K = self.W_k(x)
         V = self.W_v(x)
 
+        # Extra: split into heads
+        # For single-head now, this still works exactly the same
+        Q = Q.view(B, T, self.n_heads, self.head_dim).transpose(1, 2)   # [B, H, T, Hd]
+        K = K.view(B, T, self.n_heads, self.head_dim).transpose(1, 2)   # [B, H, T, Hd]
+        V = V.view(B, T, self.n_heads, self.head_dim).transpose(1, 2)   # [B, H, T, Hd]
+
         # ── Step 2: Compute raw attention scores ─────────────────────────────
         # Q @ Kᵀ → [B, T, T]
         # Each entry [b, i, j] = how much token i attends to token j
         # K.transpose(-2, -1) swaps the last two dims: [B, T, d] → [B, d, T]
         scores = (Q @ K.transpose(-2, -1)) / self.scale
-        # scores shape: [B, T, T]
+        # scores shape: [B, H, T, T]
+
+        # Extra: causal mask so token i cannot see future token j > i
+        if self.causal:
+            causal_mask = torch.triu(
+                torch.ones(T, T, device=x.device, dtype=torch.bool),
+                diagonal=1
+            )
+            scores = scores.masked_fill(causal_mask, float("-inf"))
 
         # ── Step 3: Softmax → attention weights ──────────────────────────────
         # dim=-1 means softmax over the KEY dimension (last dim)
         # Each row sums to 1: token i's attention distribution over all tokens
         weights = F.softmax(scores, dim=-1)
-        # weights shape: [B, T, T]
+        # weights shape: [B, H, T, T]
+
+        # Extra: dropout on attention probabilities
+        weights = self.attn_dropout(weights)
 
         # ── Step 4: Weighted sum of Values ───────────────────────────────────
         # weights @ V → [B, T, T] @ [B, T, d_model] = [B, T, d_model]
         # Each token's new vector = weighted blend of all Value vectors
         out = weights @ V
-        # out shape: [B, T, d_model]
+        # out shape: [B, H, T, Hd]
+
+        # Extra: merge heads back to [B, T, d_model]
+        out = out.transpose(1, 2).contiguous().view(B, T, C)
 
         # ── Step 5: Output projection ─────────────────────────────────────────
         out = self.W_o(out)
+        out = self.resid_dropout(out)
 
         return out
 
@@ -90,7 +130,7 @@ if __name__ == "__main__":
 
     # ── Build embedding + attention layers ───────────────────────────────────
     embed     = Embeddings(vocab_size=VOCAB_SIZE, d_model=D_MODEL)
-    attention = SelfAttention(d_model=D_MODEL)
+    attention = SelfAttention(d_model=D_MODEL, n_heads=1, dropout=0.1, causal=True)
 
     # ── Fake input — simulate tokenizer.encode() output ──────────────────────
     token_ids = torch.randint(0, VOCAB_SIZE, (BATCH, SEQ_LEN))

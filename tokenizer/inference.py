@@ -1,5 +1,5 @@
 import sys
-from bpe_tokenizer import BPETokenizer
+from tokenizer.bpe_tokenizer import BPETokenizer
 
 def main():
     # 1. Load the pre-trained tokenizer
